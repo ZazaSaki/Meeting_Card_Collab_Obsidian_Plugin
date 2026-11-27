@@ -164,6 +164,8 @@ Search for **Meeting Composer** in Settings → Community plugins.
 2. Copy them to `<vault>/.obsidian/plugins/meeting-composer/`.
 3. Reload Obsidian and enable the plugin in Settings → Community plugins.
 
+Or clone this repository into `<vault>/.obsidian/plugins/` (the built `main.js` is committed) and update it with `git pull`.
+
 ## Requirements
 
 - Obsidian **1.4.10** or later

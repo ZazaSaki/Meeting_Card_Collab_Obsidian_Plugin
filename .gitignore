@@ -17,5 +17,3 @@ data.json
 # Exclude macOS Finder (System Explorer) View States
 .DS_Store
 
-# build output (attached to GitHub releases by the workflow)
-main.js
