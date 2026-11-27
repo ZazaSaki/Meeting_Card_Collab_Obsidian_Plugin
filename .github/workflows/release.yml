@@ -1,5 +1,5 @@
-# Builds the plugin and drafts a GitHub release when a version tag (e.g. 2.1.0, no "v") is pushed.
-# Review the draft and publish it: Obsidian installs main.js, manifest.json and styles.css from it.
+# On a version tag (e.g. 2.1.0, no "v"): lint, test, build, and attach main.js, manifest.json and styles.css
+# to that release (drafting one if it does not exist yet; publish the draft). Obsidian installs from it.
 name: Release
 
 on:
@@ -24,7 +24,12 @@ jobs:
       - run: npm run build
       - name: Check the tag matches manifest.json
         run: test "${GITHUB_REF_NAME}" = "$(node -p "require('./manifest.json').version")"
-      - name: Draft the release
+      - name: Attach the files (draft a release if there is none yet)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --draft --generate-notes main.js manifest.json styles.css
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" main.js manifest.json styles.css --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --draft --generate-notes main.js manifest.json styles.css
+          fi
