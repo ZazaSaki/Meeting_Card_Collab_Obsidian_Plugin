@@ -1,0 +1,32 @@
+{
+	"version": 1,
+	"activePresetId": "view-orgs",
+	"presets": [
+		{
+			"id": "view-orgs",
+			"name": "Organizations",
+			"layout": "kanban",
+			"dropMode": "header",
+			"scopeFilter": { "showClosed": true },
+			"columns": [
+				{ "id": "col-ua", "title": "University of Aveiro", "ruleType": "header", "ruleValue": "aveiro/university-of-aveiro" },
+				{ "id": "col-cma", "title": "Câmara de Aveiro", "ruleType": "header", "ruleValue": "aveiro/camara-de-aveiro" },
+				{ "id": "col-cmc", "title": "Câmara Municipal", "ruleType": "header", "ruleValue": "coimbra/camara-municipal" },
+				{ "id": "col-closed", "title": "Closed", "ruleType": "status", "ruleValue": "closed" }
+			]
+		},
+		{
+			"id": "view-workflow",
+			"name": "Workflow",
+			"layout": "kanban",
+			"dropMode": "tag",
+			"scopeFilter": { "showClosed": true },
+			"columns": [
+				{ "id": "col-open", "title": "Open", "ruleType": "status", "ruleValue": "open" },
+				{ "id": "col-calling", "title": "Calling", "ruleType": "tag", "ruleValue": "#calling" },
+				{ "id": "col-urgent", "title": "Urgent", "ruleType": "tag", "ruleValue": "#urgent" },
+				{ "id": "col-closed2", "title": "Closed", "ruleType": "status", "ruleValue": "closed" }
+			]
+		}
+	]
+}

@@ -1,0 +1,10 @@
+{
+	"MeenutesDir": "Atas",
+	"priorityBeforeCities": ["University of Aveiro", "Câmara Municipal"],
+	"cities": ["Aveiro", "Coimbra", "Leiria", "Viseu"],
+	"priorityAfterCities": ["Juventude"],
+	"processedRecallCloses": [],
+	"recallClosedBy": [],
+	"boardsFolder": "Boards",
+	"ticketPropagation": "auto"
+}
