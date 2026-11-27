@@ -1,6 +1,6 @@
 # Meeting Composer — architecture overview
 
-Meeting Composer is an Obsidian plugin (desktop only, id `meeting-composer`, v2.1.0). It turns plain Markdown meeting minutes into:
+Meeting Composer is an Obsidian plugin (desktop only, id `meeting-composer`, v2.2.0). It turns plain Markdown meeting minutes into:
 
 1. **A topic index.** Every heading across all minutes is shown in a searchable **Topics sidebar**, with the full chronological history of a topic in a **Topic results** tab.
 2. **Cards / tickets.** These are opt-in tasks written inside the minutes. Each one carries a lifecycle tag and a stable block id.
@@ -98,6 +98,10 @@ note, bound to the editor with `y-codemirror.next` (live typing and remote curso
 renames and deletions. `SyncEngine` reconciles notes that are not open; the first sync never deletes or
 overwrites (differing notes keep the server text and get a conflict copy). `src/collab/protocol.ts` and
 `src/core/` are shared with the server, which keeps a copy in its `shared/` folder.
+
+Workspace-wide settings live in a second map of the tree document (`SETTINGS_FIELD`): today the topic ordering
+(`TOPIC_LISTS_KEY`, last writer wins; on connect a pending local change is uploaded, otherwise the workspace's
+value is applied). The server stores it like any other Yjs state, so no server change is needed for new keys.
 
 Ticket sync and remote close ignore changes typed by collaborators (`collabHooks`): the collaborator's own
 vault propagates them, so each change is applied once.

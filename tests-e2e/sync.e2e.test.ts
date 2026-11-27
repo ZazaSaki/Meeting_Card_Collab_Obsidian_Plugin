@@ -21,7 +21,7 @@ import WebSocket from "ws";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CollabApi, HttpFn, Session, Tokens } from "../src/collab/api";
 import { IdbPersistence } from "../src/collab/persistence";
-import { inSyncScope } from "../src/collab/protocol";
+import { inSyncScope, parseSharedTopicLists, TOPIC_LISTS_KEY } from "../src/collab/protocol";
 import { SyncEngine } from "../src/collab/SyncEngine";
 import { userColor } from "../src/collab/textMerge";
 import { FsVault } from "./fsVault";
@@ -315,6 +315,15 @@ describe.skipIf(!HAVE_SERVER)("two trial vaults through the sync server", () => 
 	it("a new note created in B appears in A", async () => {
 		peers.B.vault.userWrite("Atas/2026-11-27 Meeting.md", "# Aveiro\nNew meeting #open-card ^card-new001\n");
 		await waitFor(() => peers.A.vault.userRead("Atas/2026-11-27 Meeting.md") === "# Aveiro\nNew meeting #open-card ^card-new001\n", 8000, "new file reaches A");
+	});
+
+	it("workspace settings (topic ordering) set in A reach B, and B's later change reaches A", async () => {
+		const lists = { priorityBeforeCities: ["Board"], cities: ["Lisboa", "Porto"], priorityAfterCities: ["Youth"], updatedAt: 1, by: "Ana" };
+		peers.A.engine.setShared(TOPIC_LISTS_KEY, lists);
+		await waitFor(() => JSON.stringify(parseSharedTopicLists(peers.B.engine.getShared(TOPIC_LISTS_KEY))) === JSON.stringify(lists), 8000, "lists reach B");
+		const next = { ...lists, cities: ["Porto", "Lisboa", "Faro"], updatedAt: 2, by: "Bruno" };
+		peers.B.engine.setShared(TOPIC_LISTS_KEY, next);
+		await waitFor(() => JSON.stringify(parseSharedTopicLists(peers.A.engine.getShared(TOPIC_LISTS_KEY))) === JSON.stringify(next), 8000, "change reaches A");
 	});
 
 	it("authorship: text typed in A is local in A and remote in B", async () => {

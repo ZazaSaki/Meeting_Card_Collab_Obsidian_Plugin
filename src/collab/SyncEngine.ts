@@ -12,7 +12,7 @@
 import * as Y from "yjs";
 import { HocuspocusProvider, HocuspocusProviderWebsocket, WebSocketStatus } from "@hocuspocus/provider";
 import { minimalChange } from "../core/diff";
-import { conflictCopyPath, fileDocName, TEXT_FIELD, TreeEntry, treeDocName, TREE_FIELD } from "./protocol";
+import { conflictCopyPath, fileDocName, SETTINGS_FIELD, TEXT_FIELD, TreeEntry, treeDocName, TREE_FIELD } from "./protocol";
 import { rebase3 } from "./textMerge";
 
 export interface VaultAdapter {
@@ -80,11 +80,16 @@ export interface EngineOptions {
 	onFileClosed?: (path: string) => void;
 	onConflict?: (path: string, copyPath: string) => void;
 	onRemoteTreeChange?: (kind: "deleted" | "renamed" | "created", path: string, to?: string) => void;
+	/** a collaborator changed a workspace-wide setting (SETTINGS_FIELD) */
+	onSharedChange?: (key: string, value: unknown) => void;
+	/** the workspace tree doc (with the shared settings) is in sync with the server; fires on every (re)connect */
+	onSharedReady?: () => void;
 }
 
 /** Transaction origins used by the engine (everything else on a file doc is the provider = remote). */
 export const ORIGIN_DISK = { origin: "mc-disk" };
 export const ORIGIN_TREE = { origin: "mc-tree" };
+export const ORIGIN_SETTINGS = { origin: "mc-settings" };
 
 export class FileSync {
 	readonly doc = new Y.Doc();
@@ -133,6 +138,7 @@ export class SyncEngine {
 	private socket: HocuspocusProviderWebsocket | null = null;
 	private treeDoc = new Y.Doc();
 	private tree: Y.Map<TreeEntry> = this.treeDoc.getMap<TreeEntry>(TREE_FIELD);
+	private shared: Y.Map<unknown> = this.treeDoc.getMap<unknown>(SETTINGS_FIELD);
 	private treeProvider: HocuspocusProvider | null = null;
 	private treeStore: DocStore | null = null;
 	private files = new Map<string, FileSync>();
@@ -178,6 +184,13 @@ export class SyncEngine {
 		this.treeProvider.awareness?.setLocalStateField("user", o.user);
 		this.treeProvider.awareness?.on("change", () => this.emitStatus());
 		this.tree.observe((ev, tr) => this.onTreeChange(ev, tr));
+		this.shared.observe((ev, tr) => {
+			if (this.stopped || tr.origin !== this.treeProvider) return; // only collaborators' changes
+			ev.keysChanged.forEach(k => this.o.onSharedChange?.(String(k), this.shared.get(String(k))));
+		});
+		this.treeProvider.on("synced", () => {
+			if (!this.stopped) this.o.onSharedReady?.();
+		});
 
 		if (!this.reconciled) {
 			this.setState("reconciling");
@@ -620,6 +633,15 @@ export class SyncEngine {
 		if (entry.renamedTo) clean.renamedTo = entry.renamedTo;
 		if (entry.by) clean.by = entry.by;
 		this.treeDoc.transact(() => this.tree.set(path, clean), ORIGIN_TREE);
+	}
+
+	/** A workspace-wide setting (shared with every member through the tree doc). */
+	getShared(key: string): unknown {
+		return this.shared.get(key);
+	}
+
+	setShared(key: string, value: unknown): void {
+		this.treeDoc.transact(() => this.shared.set(key, value), ORIGIN_SETTINGS);
 	}
 
 	private onTreeChange(ev: Y.YMapEvent<TreeEntry>, tr: Y.Transaction): void {

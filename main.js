@@ -25070,6 +25070,18 @@ function buildCardIndex(files, resolveLink = () => null) {
 // src/collab/protocol.ts
 var TEXT_FIELD = "content";
 var TREE_FIELD = "files";
+var SETTINGS_FIELD = "settings";
+var TOPIC_LISTS_KEY = "topicLists";
+function parseSharedTopicLists(v) {
+  if (!v || typeof v !== "object")
+    return null;
+  const o = v;
+  const list = (x) => Array.isArray(x) && x.every((s) => typeof s === "string") ? x : null;
+  const a = list(o.priorityBeforeCities), b = list(o.cities), c = list(o.priorityAfterCities);
+  if (!a || !b || !c)
+    return null;
+  return { priorityBeforeCities: a, cities: b, priorityAfterCities: c, updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : 0, by: typeof o.by === "string" ? o.by : "" };
+}
 var FILE_PREFIX = "ws:";
 var TREE_SUFFIX = "::tree";
 function fileDocName(workspaceId, path) {
@@ -42232,6 +42244,7 @@ function userColor(name) {
 // src/collab/SyncEngine.ts
 var ORIGIN_DISK = { origin: "mc-disk" };
 var ORIGIN_TREE = { origin: "mc-tree" };
+var ORIGIN_SETTINGS = { origin: "mc-settings" };
 var FileSync = class {
   constructor(path, name) {
     this.path = path;
@@ -42276,6 +42289,7 @@ var SyncEngine = class {
     this.socket = null;
     this.treeDoc = new Doc();
     this.tree = this.treeDoc.getMap(TREE_FIELD);
+    this.shared = this.treeDoc.getMap(SETTINGS_FIELD);
     this.treeProvider = null;
     this.treeStore = null;
     this.files = /* @__PURE__ */ new Map();
@@ -42319,6 +42333,19 @@ var SyncEngine = class {
     (_a = this.treeProvider.awareness) == null ? void 0 : _a.setLocalStateField("user", o.user);
     (_b = this.treeProvider.awareness) == null ? void 0 : _b.on("change", () => this.emitStatus());
     this.tree.observe((ev, tr) => this.onTreeChange(ev, tr));
+    this.shared.observe((ev, tr) => {
+      if (this.stopped || tr.origin !== this.treeProvider)
+        return;
+      ev.keysChanged.forEach((k) => {
+        var _a2, _b2;
+        return (_b2 = (_a2 = this.o).onSharedChange) == null ? void 0 : _b2.call(_a2, String(k), this.shared.get(String(k)));
+      });
+    });
+    this.treeProvider.on("synced", () => {
+      var _a2, _b2;
+      if (!this.stopped)
+        (_b2 = (_a2 = this.o).onSharedReady) == null ? void 0 : _b2.call(_a2);
+    });
     if (!this.reconciled) {
       this.setState("reconciling");
       await this.waitSynced(this.treeProvider);
@@ -42792,6 +42819,13 @@ var SyncEngine = class {
       clean.by = entry.by;
     this.treeDoc.transact(() => this.tree.set(path, clean), ORIGIN_TREE);
   }
+  /** A workspace-wide setting (shared with every member through the tree doc). */
+  getShared(key) {
+    return this.shared.get(key);
+  }
+  setShared(key, value) {
+    this.treeDoc.transact(() => this.shared.set(key, value), ORIGIN_SETTINGS);
+  }
   onTreeChange(ev, tr) {
     if (tr.origin === ORIGIN_TREE || this.stopped)
       return;
@@ -42942,6 +42976,7 @@ var DEFAULT_COLLAB_SETTINGS = {
   workspaceRole: "",
   folders: [],
   debugLog: false,
+  topicListsPending: false,
   reconciled: {}
 };
 var obsidianHttp = async (req) => {
@@ -43084,6 +43119,11 @@ var CollabManager = class {
       onFileReady: (p) => this.bindPath(p),
       onFileClosed: (p) => this.unbind(p, false),
       onConflict: (p, copy2) => new import_obsidian19.Notice(`Meeting Composer sync: \u201C${p}\u201D differed from the server. The server version is kept; your version was saved as \u201C${copy2}\u201D.`, 15e3),
+      onSharedReady: () => void this.syncTopicListsOnConnect(),
+      onSharedChange: (key, value) => {
+        if (key === TOPIC_LISTS_KEY)
+          void this.receiveTopicLists(value);
+      },
       onRemoteTreeChange: (kind, p, to) => {
         if (kind === "deleted")
           new import_obsidian19.Notice(`Meeting Composer sync: \u201C${p}\u201D was deleted by a collaborator (moved to .trash).`, 8e3);
@@ -43182,6 +43222,8 @@ var CollabManager = class {
     s.workspaceId = ws.id;
     s.workspaceName = ws.name;
     s.workspaceRole = ws.role;
+    if (changed)
+      s.topicListsPending = false;
     await this.host.save();
     if (changed && this.engine)
       await this.restart();
@@ -43320,6 +43362,70 @@ var CollabManager = class {
     const lineText = text2.slice(start, end === -1 ? void 0 : end);
     const m = /#(open|closed)-(card|ticket)\b/i.exec(lineText);
     return !!m && engine.authorOf(path, start + m.index) === "remote";
+  }
+  // ---------- topic ordering shared with the workspace ----------
+  canWrite() {
+    const role = this.host.settings().workspaceRole;
+    return role === "owner" || role === "editor";
+  }
+  /** Publish this vault's topic ordering (call after the user changed it). */
+  async publishTopicLists() {
+    const s = this.host.settings();
+    const engine = this.engine;
+    if (!engine || !this.canWrite()) {
+      if (s.workspaceId && this.canWrite() && !s.topicListsPending) {
+        s.topicListsPending = true;
+        await this.host.save();
+      }
+      return;
+    }
+    engine.setShared(TOPIC_LISTS_KEY, this.sharedValue());
+    if (s.topicListsPending) {
+      s.topicListsPending = false;
+      await this.host.save();
+    }
+  }
+  sharedValue() {
+    const l = this.host.topicLists();
+    return {
+      priorityBeforeCities: [...l.priorityBeforeCities],
+      cities: [...l.cities],
+      priorityAfterCities: [...l.priorityAfterCities],
+      updatedAt: Date.now(),
+      by: this.localUser().name
+    };
+  }
+  /**
+   * After (re)connecting: a local change made while sync was off is uploaded; otherwise the
+   * workspace's ordering wins (like notes on the first sync). A workspace without one gets this vault's.
+   */
+  async syncTopicListsOnConnect() {
+    const engine = this.engine;
+    if (!engine)
+      return;
+    const s = this.host.settings();
+    if (s.topicListsPending && this.canWrite())
+      return this.publishTopicLists();
+    const remote = parseSharedTopicLists(engine.getShared(TOPIC_LISTS_KEY));
+    if (remote)
+      return this.receiveTopicLists(remote);
+    const l = this.host.topicLists();
+    const any2 = l.priorityBeforeCities.length + l.cities.length + l.priorityAfterCities.length > 0;
+    if (any2 && this.canWrite())
+      engine.setShared(TOPIC_LISTS_KEY, this.sharedValue());
+  }
+  async receiveTopicLists(value) {
+    const remote = parseSharedTopicLists(value);
+    if (!remote)
+      return;
+    const l = this.host.topicLists();
+    const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    if (same(l.priorityBeforeCities, remote.priorityBeforeCities) && same(l.cities, remote.cities) && same(l.priorityAfterCities, remote.priorityAfterCities))
+      return;
+    await this.host.applyRemoteTopicLists(
+      { priorityBeforeCities: remote.priorityBeforeCities, cities: remote.cities, priorityAfterCities: remote.priorityAfterCities },
+      remote.by
+    );
   }
   /**
    * Ticket sync: was this change of a card mention (status, tags, title, heading) made by a collaborator?
@@ -43990,6 +44096,7 @@ var MeetingComposerPlugin = class extends import_obsidian21.Plugin {
   constructor() {
     super(...arguments);
     this.reindexDebounce = null;
+    this.settingTab = null;
   }
   async onload() {
     await this.loadSettings();
@@ -44012,7 +44119,8 @@ var MeetingComposerPlugin = class extends import_obsidian21.Plugin {
       }
     });
     this.addCommand({ id: "reload-topics", name: "Reload minutes (rebuild topic tree)", callback: () => void this.index.rebuild() });
-    this.addSettingTab(new MeetingComposerSettingTab(this.app, this));
+    this.settingTab = new MeetingComposerSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
     this.registerEditorSuggest(new TopicEditorSuggest(this.app, this));
     this.registerEvent(this.app.workspace.on("editor-change", (editor, info) => {
       if (!this.settings.autoReload)
@@ -44057,7 +44165,13 @@ var MeetingComposerPlugin = class extends import_obsidian21.Plugin {
       plugin: this,
       settings: () => this.settings.collab,
       save: () => this.saveSettings(),
-      minutesDir: () => this.settings.MeenutesDir
+      minutesDir: () => this.settings.MeenutesDir,
+      topicLists: () => this.topicLists(),
+      applyRemoteTopicLists: async (lists) => {
+        var _a;
+        await this.setTopicLists(lists, false);
+        (_a = this.settingTab) == null ? void 0 : _a.refreshTopicLists();
+      }
     });
     this.collab.load();
     this.v2.collabHooks = {
@@ -44072,11 +44186,9 @@ var MeetingComposerPlugin = class extends import_obsidian21.Plugin {
         priorityAfterCities: [...this.settings.priorityAfterCities]
       }),
       saveLists: async (lists) => {
-        this.settings.priorityBeforeCities = lists.priorityBeforeCities;
-        this.settings.cities = lists.cities;
-        this.settings.priorityAfterCities = lists.priorityAfterCities;
-        this.applyPriorityLists();
-        await this.saveSettings();
+        var _a;
+        await this.setTopicLists(lists);
+        (_a = this.settingTab) == null ? void 0 : _a.refreshTopicLists();
       },
       afterRename: () => this.index.rebuild()
     });
@@ -44105,6 +44217,26 @@ var MeetingComposerPlugin = class extends import_obsidian21.Plugin {
   }
   inMinutes(file) {
     return file instanceof import_obsidian21.TFile && file.extension === "md" && file.path.startsWith(this.minutesPrefix());
+  }
+  /** The topic ordering (Settings → Topic ordering). */
+  topicLists() {
+    return {
+      priorityBeforeCities: [...this.settings.priorityBeforeCities],
+      cities: [...this.settings.cities],
+      priorityAfterCities: [...this.settings.priorityAfterCities]
+    };
+  }
+  /** Change the topic ordering; `publish` shares it with the sync workspace (false for orderings received from it). */
+  async setTopicLists(lists, publish = true) {
+    var _a, _b;
+    this.settings.priorityBeforeCities = [...lists.priorityBeforeCities];
+    this.settings.cities = [...lists.cities];
+    this.settings.priorityAfterCities = [...lists.priorityAfterCities];
+    this.applyPriorityLists();
+    await this.saveSettings();
+    (_a = this.index) == null ? void 0 : _a.scheduleRebuild(300);
+    if (publish)
+      await ((_b = this.collab) == null ? void 0 : _b.publishTopicLists());
   }
   applyPriorityLists() {
     MDParser.setPriorityLists(this.settings.priorityBeforeCities, this.settings.cities, this.settings.priorityAfterCities);
@@ -44239,7 +44371,16 @@ var MeetingComposerSettingTab = class extends import_obsidian21.PluginSettingTab
   constructor(app, plugin) {
     super(app, plugin);
     this.offCollabStatus = null;
+    this.topicTextareas = {};
     this.plugin = plugin;
+  }
+  /** Show a topic ordering received from the workspace (keeps a box the user is typing in). */
+  refreshTopicLists() {
+    for (const [key, ta] of Object.entries(this.topicTextareas)) {
+      if (!ta.isConnected || ta.ownerDocument.activeElement === ta)
+        continue;
+      ta.value = this.plugin.settings[key].join("\n");
+    }
   }
   display() {
     var _a;
@@ -44277,51 +44418,39 @@ var MeetingComposerSettingTab = class extends import_obsidian21.PluginSettingTab
     }));
     new import_obsidian21.Setting(containerEl).setName("Topic ordering").setHeading();
     const listsEl = containerEl.createDiv("mc-priority-lists");
-    const makeListSection = (title, desc, getValue, setValue) => {
+    const makeListSection = (key, title, desc) => {
       const col = listsEl.createDiv("mc-priority-col");
       col.createDiv({ text: title, cls: "mc-priority-title" });
       col.createDiv({ text: desc, cls: "mc-priority-desc" });
       const ta = col.createEl("textarea", { cls: "mc-priority-textarea" });
-      ta.value = getValue().join("\n");
+      ta.value = this.plugin.settings[key].join("\n");
       ta.rows = 14;
-      ta.addEventListener("change", () => {
+      this.topicTextareas[key] = ta;
+      let timer = null;
+      const commit = () => {
+        if (timer)
+          window.clearTimeout(timer);
+        timer = null;
         const lines = ta.value.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
-        void setValue(lines);
+        const current = this.plugin.topicLists();
+        if (current[key].join("\n") === lines.join("\n"))
+          return;
+        void this.plugin.setTopicLists({ ...current, [key]: lines });
+      };
+      ta.addEventListener("input", () => {
+        if (timer)
+          window.clearTimeout(timer);
+        timer = window.setTimeout(commit, 600);
       });
+      ta.addEventListener("change", commit);
+      ta.addEventListener("blur", commit);
     };
-    makeListSection(
-      "Organizations",
-      "Sorted before sectors, top = highest priority",
-      () => this.plugin.settings.priorityBeforeCities,
-      async (lines) => {
-        this.plugin.settings.priorityBeforeCities = lines;
-        this.plugin.applyPriorityLists();
-        await this.plugin.saveSettings();
-        this.plugin.index.scheduleRebuild(300);
-      }
-    );
-    makeListSection(
-      "Sectors",
-      "Used for grouping and scoped search",
-      () => this.plugin.settings.cities,
-      async (lines) => {
-        this.plugin.settings.cities = lines;
-        this.plugin.applyPriorityLists();
-        await this.plugin.saveSettings();
-        this.plugin.index.scheduleRebuild(300);
-      }
-    );
-    makeListSection(
-      "Important topics",
-      "Sorted after sectors, top = highest priority",
-      () => this.plugin.settings.priorityAfterCities,
-      async (lines) => {
-        this.plugin.settings.priorityAfterCities = lines;
-        this.plugin.applyPriorityLists();
-        await this.plugin.saveSettings();
-        this.plugin.index.scheduleRebuild(300);
-      }
-    );
+    makeListSection("priorityBeforeCities", "Organizations", "Sorted before sectors, top = highest priority");
+    makeListSection("cities", "Sectors", "Used for grouping and scoped search");
+    makeListSection("priorityAfterCities", "Important topics", "Sorted after sectors, top = highest priority");
+    if (this.plugin.settings.collab.workspaceId) {
+      listsEl.createDiv({ cls: "setting-item-description mc-priority-shared", text: "With live sync on, the topic ordering is shared with everyone in the workspace." });
+    }
     this.renderHeaders(containerEl);
     new import_obsidian21.Setting(containerEl).setName("Default boards").setHeading();
     new import_obsidian21.Setting(containerEl).setName("Boards folder").setDesc("Where the default boards are saved, relative to the vault root").addText((text2) => text2.setPlaceholder("Boards").setValue(this.plugin.settings.boardsFolder).onChange(async (value) => {

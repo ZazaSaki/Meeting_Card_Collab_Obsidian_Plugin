@@ -6,7 +6,7 @@ import { TopicIndex } from './src/topics/TopicIndex';
 import { TopicsHost, VIEW_TYPE_RESULTS, VIEW_TYPE_TOPICS } from './src/topics/host';
 import { TopicsSidebarView } from './src/topics/TopicsSidebarView';
 import { TopicResultsView } from './src/topics/TopicResultsView';
-import { TopicQuery } from './src/topics/types';
+import { PriorityLists, TopicQuery } from './src/topics/types';
 import { CollabManager, CollabSettings, DEFAULT_COLLAB_SETTINGS } from './src/collab/CollabManager';
 import { renderCollabSettings } from './src/collab/settingsTab';
 import { describePreview, HeaderOps } from './src/sync/HeaderOps';
@@ -68,6 +68,7 @@ export default class MeetingComposerPlugin extends Plugin implements TopicsHost 
 	v2!: MeetingComposerV2;
 	collab!: CollabManager;
 	headerOps!: HeaderOps;
+	settingTab: MeetingComposerSettingTab | null = null;
 
 	async onload() {
 		await this.loadSettings();
@@ -94,7 +95,8 @@ export default class MeetingComposerPlugin extends Plugin implements TopicsHost 
 		});
 		this.addCommand({ id: 'reload-topics', name: 'Reload minutes (rebuild topic tree)', callback: () => void this.index.rebuild() });
 
-		this.addSettingTab(new MeetingComposerSettingTab(this.app, this));
+		this.settingTab = new MeetingComposerSettingTab(this.app, this);
+		this.addSettingTab(this.settingTab);
 		this.registerEditorSuggest(new TopicEditorSuggest(this.app, this));
 
 		this.registerEvent(this.app.workspace.on('editor-change', (editor, info) => {
@@ -142,6 +144,11 @@ export default class MeetingComposerPlugin extends Plugin implements TopicsHost 
 			settings: () => this.settings.collab,
 			save: () => this.saveSettings(),
 			minutesDir: () => this.settings.MeenutesDir,
+			topicLists: () => this.topicLists(),
+			applyRemoteTopicLists: async lists => {
+				await this.setTopicLists(lists, false);
+				this.settingTab?.refreshTopicLists();
+			},
 		});
 		this.collab.load();
 		this.v2.collabHooks = {
@@ -156,11 +163,8 @@ export default class MeetingComposerPlugin extends Plugin implements TopicsHost 
 				priorityAfterCities: [...this.settings.priorityAfterCities],
 			}),
 			saveLists: async lists => {
-				this.settings.priorityBeforeCities = lists.priorityBeforeCities;
-				this.settings.cities = lists.cities;
-				this.settings.priorityAfterCities = lists.priorityAfterCities;
-				this.applyPriorityLists();
-				await this.saveSettings();
+				await this.setTopicLists(lists);
+				this.settingTab?.refreshTopicLists();
 			},
 			afterRename: () => this.index.rebuild(),
 		});
@@ -192,6 +196,26 @@ export default class MeetingComposerPlugin extends Plugin implements TopicsHost 
 
 	private inMinutes(file: TAbstractFile): boolean {
 		return file instanceof TFile && file.extension === 'md' && file.path.startsWith(this.minutesPrefix());
+	}
+
+	/** The topic ordering (Settings → Topic ordering). */
+	topicLists(): PriorityLists {
+		return {
+			priorityBeforeCities: [...this.settings.priorityBeforeCities],
+			cities: [...this.settings.cities],
+			priorityAfterCities: [...this.settings.priorityAfterCities],
+		};
+	}
+
+	/** Change the topic ordering; `publish` shares it with the sync workspace (false for orderings received from it). */
+	async setTopicLists(lists: PriorityLists, publish = true): Promise<void> {
+		this.settings.priorityBeforeCities = [...lists.priorityBeforeCities];
+		this.settings.cities = [...lists.cities];
+		this.settings.priorityAfterCities = [...lists.priorityAfterCities];
+		this.applyPriorityLists();
+		await this.saveSettings();
+		this.index?.scheduleRebuild(300);
+		if (publish) await this.collab?.publishTopicLists();
 	}
 
 	applyPriorityLists() {
@@ -341,6 +365,15 @@ class TopicEditorSuggest extends EditorSuggest<string> {
 class MeetingComposerSettingTab extends PluginSettingTab {
 	plugin: MeetingComposerPlugin;
 	private offCollabStatus: (() => void) | null = null;
+	private topicTextareas: Partial<Record<keyof PriorityLists, HTMLTextAreaElement>> = {};
+
+	/** Show a topic ordering received from the workspace (keeps a box the user is typing in). */
+	refreshTopicLists(): void {
+		for (const [key, ta] of Object.entries(this.topicTextareas) as [keyof PriorityLists, HTMLTextAreaElement][]) {
+			if (!ta.isConnected || ta.ownerDocument.activeElement === ta) continue;
+			ta.value = this.plugin.settings[key].join('\n');
+		}
+	}
 
 	constructor(app: App, plugin: MeetingComposerPlugin) {
 		super(app, plugin);
@@ -422,59 +455,38 @@ class MeetingComposerSettingTab extends PluginSettingTab {
 
 		const listsEl = containerEl.createDiv('mc-priority-lists');
 
-		const makeListSection = (
-			title: string,
-			desc: string,
-			getValue: () => string[],
-			setValue: (lines: string[]) => Promise<void>,
-		) => {
+		const makeListSection = (key: keyof PriorityLists, title: string, desc: string) => {
 			const col = listsEl.createDiv('mc-priority-col');
 			col.createDiv({ text: title, cls: 'mc-priority-title' });
 			col.createDiv({ text: desc, cls: 'mc-priority-desc' });
 			const ta = col.createEl('textarea', { cls: 'mc-priority-textarea' });
-			ta.value = getValue().join('\n');
+			ta.value = this.plugin.settings[key].join('\n');
 			ta.rows = 14;
-			ta.addEventListener('change', () => {
+			this.topicTextareas[key] = ta;
+			// save while typing / pasting (debounced), and at once when the box loses focus
+			let timer: number | null = null;
+			const commit = () => {
+				if (timer) window.clearTimeout(timer);
+				timer = null;
 				const lines = ta.value.split('\n').map(s => s.trim()).filter(s => s.length > 0);
-				void setValue(lines);
+				const current = this.plugin.topicLists();
+				if (current[key].join('\n') === lines.join('\n')) return;
+				void this.plugin.setTopicLists({ ...current, [key]: lines });
+			};
+			ta.addEventListener('input', () => {
+				if (timer) window.clearTimeout(timer);
+				timer = window.setTimeout(commit, 600);
 			});
+			ta.addEventListener('change', commit);
+			ta.addEventListener('blur', commit);
 		};
 
-		makeListSection(
-			'Organizations',
-			'Sorted before sectors, top = highest priority',
-			() => this.plugin.settings.priorityBeforeCities,
-			async (lines) => {
-				this.plugin.settings.priorityBeforeCities = lines;
-				this.plugin.applyPriorityLists();
-				await this.plugin.saveSettings();
-				this.plugin.index.scheduleRebuild(300);
-			},
-		);
-
-		makeListSection(
-			'Sectors',
-			'Used for grouping and scoped search',
-			() => this.plugin.settings.cities,
-			async (lines) => {
-				this.plugin.settings.cities = lines;
-				this.plugin.applyPriorityLists();
-				await this.plugin.saveSettings();
-				this.plugin.index.scheduleRebuild(300);
-			},
-		);
-
-		makeListSection(
-			'Important topics',
-			'Sorted after sectors, top = highest priority',
-			() => this.plugin.settings.priorityAfterCities,
-			async (lines) => {
-				this.plugin.settings.priorityAfterCities = lines;
-				this.plugin.applyPriorityLists();
-				await this.plugin.saveSettings();
-				this.plugin.index.scheduleRebuild(300);
-			},
-		);
+		makeListSection('priorityBeforeCities', 'Organizations', 'Sorted before sectors, top = highest priority');
+		makeListSection('cities', 'Sectors', 'Used for grouping and scoped search');
+		makeListSection('priorityAfterCities', 'Important topics', 'Sorted after sectors, top = highest priority');
+		if (this.plugin.settings.collab.workspaceId) {
+			listsEl.createDiv({ cls: 'setting-item-description mc-priority-shared', text: 'With live sync on, the topic ordering is shared with everyone in the workspace.' });
+		}
 
 		this.renderHeaders(containerEl);
 

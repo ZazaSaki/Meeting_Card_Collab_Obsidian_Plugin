@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { conflictCopyPath, fileDocName, inSyncScope, isConflictCopy, isSafeRelativePath, parseDocName, parseFolderList, treeDocName } from "../src/collab/protocol";
+import { conflictCopyPath, fileDocName, inSyncScope, isConflictCopy, isSafeRelativePath, parseDocName, parseFolderList, parseSharedTopicLists, treeDocName } from "../src/collab/protocol";
 import { rebase3, userColor } from "../src/collab/textMerge";
 import { collabUrl, normalizeServerUrl } from "../src/collab/api";
 import { lineOf, lineStart } from "../src/collab/SyncEngine";
@@ -44,6 +44,11 @@ describe("sync scope", () => {
 		expect(parseFolderList("/")).toEqual([""]);
 		expect(inSyncScope("x.md", parseFolderList("/"))).toBe(true);
 		expect(inSyncScope("x.md", [])).toBe(false);
+	});
+
+	it("keeps the vault config folder out even when it was renamed", () => {
+		expect(inSyncScope("config/plugins/x.md", "", "config")).toBe(false);
+		expect(inSyncScope("configs/x.md", "", "config")).toBe(true);
 	});
 
 	it("never syncs conflict copies", () => {
@@ -106,5 +111,17 @@ describe("helpers", () => {
 	it("gives stable user colours", () => {
 		expect(userColor("Ana")).toEqual(userColor("Ana"));
 		expect(userColor("Ana").colorLight).toMatch(/^#[0-9a-f]{6}33$/);
+	});
+});
+
+describe("shared topic ordering", () => {
+	it("accepts a valid value and rejects anything else", () => {
+		const v = { priorityBeforeCities: ["Board"], cities: ["Lisboa"], priorityAfterCities: [], updatedAt: 5, by: "Ana" };
+		expect(parseSharedTopicLists(v)).toEqual(v);
+		expect(parseSharedTopicLists({ ...v, updatedAt: undefined, by: 3 })).toEqual({ ...v, updatedAt: 0, by: "" });
+		expect(parseSharedTopicLists(null)).toBeNull();
+		expect(parseSharedTopicLists("x")).toBeNull();
+		expect(parseSharedTopicLists({ ...v, cities: [1] })).toBeNull();
+		expect(parseSharedTopicLists({ cities: [] })).toBeNull();
 	});
 });

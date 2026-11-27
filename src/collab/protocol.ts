@@ -5,6 +5,29 @@
 export const TEXT_FIELD = "content";
 /** Name of the Y.Map (in the tree doc) that lists the workspace's files. */
 export const TREE_FIELD = "files";
+/** Y.Map in the workspace tree doc: workspace-wide plugin settings shared by every member. */
+export const SETTINGS_FIELD = "settings";
+/** SETTINGS_FIELD key holding the topic ordering lists (see SharedTopicLists). */
+export const TOPIC_LISTS_KEY = "topicLists";
+
+/** The topic ordering of a workspace (Settings → Topic ordering), last writer wins. */
+export interface SharedTopicLists {
+	priorityBeforeCities: string[];
+	cities: string[];
+	priorityAfterCities: string[];
+	updatedAt: number;
+	by: string;
+}
+
+/** Validates a SharedTopicLists value read from the shared map (anything else → null). */
+export function parseSharedTopicLists(v: unknown): SharedTopicLists | null {
+	if (!v || typeof v !== "object") return null;
+	const o = v as Record<string, unknown>;
+	const list = (x: unknown): string[] | null => (Array.isArray(x) && x.every((s): s is string => typeof s === "string") ? x : null);
+	const a = list(o.priorityBeforeCities), b = list(o.cities), c = list(o.priorityAfterCities);
+	if (!a || !b || !c) return null;
+	return { priorityBeforeCities: a, cities: b, priorityAfterCities: c, updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : 0, by: typeof o.by === "string" ? o.by : "" };
+}
 
 /** One entry of the workspace file tree (Y.Map value, plain JSON). */
 export interface TreeEntry {

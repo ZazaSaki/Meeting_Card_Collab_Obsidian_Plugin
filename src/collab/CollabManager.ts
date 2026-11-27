@@ -10,7 +10,8 @@ import { ApiUser, ApiWorkspace, collabUrl, CollabApi, HttpFn, normalizeServerUrl
 import { collabCompartment, collabExtension, CollabSyncConfig } from "./editorBinding";
 import { ObsidianVault } from "./ObsidianVault";
 import { clearIdb, IdbPersistence } from "./persistence";
-import { inSyncScope, parseFolderList, Role } from "./protocol";
+import { inSyncScope, parseFolderList, parseSharedTopicLists, Role, SharedTopicLists, TOPIC_LISTS_KEY } from "./protocol";
+import type { PriorityLists } from "../topics/types";
 import { EngineStatus, lineStart, LocalUser, SyncEngine } from "./SyncEngine";
 import { userColor } from "./textMerge";
 import type { CardNode } from "../types";
@@ -30,6 +31,8 @@ export interface CollabSettings {
 	folders: string[];
 	/** log sync activity to the developer console */
 	debugLog: boolean;
+	/** the topic ordering changed while sync was off: upload it (instead of taking the server's) on the next connect */
+	topicListsPending: boolean;
 	/** workspaces whose first sync (reconcile) finished in this vault */
 	reconciled: Record<string, boolean>;
 }
@@ -45,6 +48,7 @@ export const DEFAULT_COLLAB_SETTINGS: CollabSettings = {
 	workspaceRole: "",
 	folders: [],
 	debugLog: false,
+	topicListsPending: false,
 	reconciled: {},
 };
 
@@ -54,6 +58,10 @@ export interface CollabHost {
 	settings(): CollabSettings;
 	save(): Promise<void>;
 	minutesDir(): string;
+	/** the topic ordering (Settings → Topic ordering), shared with the workspace */
+	topicLists(): PriorityLists;
+	/** apply a topic ordering received from the workspace */
+	applyRemoteTopicLists(lists: PriorityLists, by: string): Promise<void>;
 }
 
 interface Binding {
@@ -208,6 +216,10 @@ export class CollabManager {
 			onFileReady: p => this.bindPath(p),
 			onFileClosed: p => this.unbind(p, false),
 			onConflict: (p, copy) => new Notice(`Meeting Composer sync: “${p}” differed from the server. The server version is kept; your version was saved as “${copy}”.`, 15000),
+			onSharedReady: () => void this.syncTopicListsOnConnect(),
+			onSharedChange: (key, value) => {
+				if (key === TOPIC_LISTS_KEY) void this.receiveTopicLists(value);
+			},
 			onRemoteTreeChange: (kind, p, to) => {
 				if (kind === "deleted") new Notice(`Meeting Composer sync: “${p}” was deleted by a collaborator (moved to .trash).`, 8000);
 				if (kind === "renamed") new Notice(`Meeting Composer sync: “${p}” was renamed to “${to}”.`, 8000);
@@ -308,6 +320,7 @@ export class CollabManager {
 		s.workspaceId = ws.id;
 		s.workspaceName = ws.name;
 		s.workspaceRole = ws.role;
+		if (changed) s.topicListsPending = false; // a new workspace's ordering wins over this vault's
 		await this.host.save();
 		if (changed && this.engine) await this.restart();
 	}
@@ -443,6 +456,71 @@ export class CollabManager {
 		const lineText = text.slice(start, end === -1 ? undefined : end);
 		const m = /#(open|closed)-(card|ticket)\b/i.exec(lineText);
 		return !!m && engine.authorOf(path, start + m.index) === "remote";
+	}
+
+	// ---------- topic ordering shared with the workspace ----------
+
+	private canWrite(): boolean {
+		const role = this.host.settings().workspaceRole;
+		return role === "owner" || role === "editor";
+	}
+
+	/** Publish this vault's topic ordering (call after the user changed it). */
+	async publishTopicLists(): Promise<void> {
+		const s = this.host.settings();
+		const engine = this.engine;
+		if (!engine || !this.canWrite()) {
+			// sync off / not connected yet: remember to upload it on the next connect
+			if (s.workspaceId && this.canWrite() && !s.topicListsPending) {
+				s.topicListsPending = true;
+				await this.host.save();
+			}
+			return;
+		}
+		engine.setShared(TOPIC_LISTS_KEY, this.sharedValue());
+		if (s.topicListsPending) {
+			s.topicListsPending = false;
+			await this.host.save();
+		}
+	}
+
+	private sharedValue(): SharedTopicLists {
+		const l = this.host.topicLists();
+		return {
+			priorityBeforeCities: [...l.priorityBeforeCities],
+			cities: [...l.cities],
+			priorityAfterCities: [...l.priorityAfterCities],
+			updatedAt: Date.now(),
+			by: this.localUser().name,
+		};
+	}
+
+	/**
+	 * After (re)connecting: a local change made while sync was off is uploaded; otherwise the
+	 * workspace's ordering wins (like notes on the first sync). A workspace without one gets this vault's.
+	 */
+	private async syncTopicListsOnConnect(): Promise<void> {
+		const engine = this.engine;
+		if (!engine) return;
+		const s = this.host.settings();
+		if (s.topicListsPending && this.canWrite()) return this.publishTopicLists();
+		const remote = parseSharedTopicLists(engine.getShared(TOPIC_LISTS_KEY));
+		if (remote) return this.receiveTopicLists(remote);
+		const l = this.host.topicLists();
+		const any = l.priorityBeforeCities.length + l.cities.length + l.priorityAfterCities.length > 0;
+		if (any && this.canWrite()) engine.setShared(TOPIC_LISTS_KEY, this.sharedValue());
+	}
+
+	private async receiveTopicLists(value: unknown): Promise<void> {
+		const remote = parseSharedTopicLists(value);
+		if (!remote) return;
+		const l = this.host.topicLists();
+		const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+		if (same(l.priorityBeforeCities, remote.priorityBeforeCities) && same(l.cities, remote.cities) && same(l.priorityAfterCities, remote.priorityAfterCities)) return;
+		await this.host.applyRemoteTopicLists(
+			{ priorityBeforeCities: remote.priorityBeforeCities, cities: remote.cities, priorityAfterCities: remote.priorityAfterCities },
+			remote.by,
+		);
 	}
 
 	/**

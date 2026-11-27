@@ -131,13 +131,17 @@ hosted service.
 The first sync never deletes or overwrites anything: when a note differs from the server, the server version is
 kept and yours is saved next to it as `… (conflict date).md`. Try it on a test vault first.
 
+The **topic ordering** (Settings → Topic ordering: Organizations, Sectors, Important topics) is shared with the
+workspace too: a change made by any editor reaches everyone. When you join a workspace that already has an
+ordering, it replaces yours; a change you make while sync is off is uploaded the next time you connect.
+
 ### Network use
 
 - Sync is **off by default**. With it off, the plugin makes no network requests at all.
 - When you turn it on, the plugin connects **only to the server URL you enter** (REST for login, a WebSocket for
   live editing). It needs an account on that server.
-- What is sent: the notes under your *Synced folders* and your `.orgboard` files, your display name and your
-  cursor position while you edit a synced note. Nothing else from your vault leaves your computer.
+- What is sent: the notes under your *Synced folders*, your `.orgboard` files, the topic ordering lists, your
+  display name and your cursor position while you edit a synced note. Nothing else from your vault leaves your computer.
 - No telemetry, analytics or ads. The plugin is free and open source (MIT).
 
 ## Settings
@@ -151,7 +155,7 @@ kept and yours is saved next to it as `… (conflict date).md`. Try it on a test
 | Ticket change propagation | Ask | Keep every mention of a card consistent: Auto / Ask / Off |
 | Headers | — | Rename a heading path in every minutes file, link, board column and topic list |
 | Log automatic card ids | off | Also log automatic `^card-…` insertions in the change log |
-| Organizations / Sectors / Important topics | empty | Your own topic groups for the Topics sidebar (one per line, top = highest priority) |
+| Organizations / Sectors / Important topics | empty | Your own topic groups for the Topics sidebar (one per line, top = highest priority); shared with the workspace when live sync is on |
 | Sync server | off | Server URL, account, workspace, *Synced folders*, *Live sync*, *Debug logging* (see above) |
 
 ## Installation

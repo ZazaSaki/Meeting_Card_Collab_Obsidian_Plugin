@@ -1,7 +1,7 @@
 {
 	"id": "meeting-composer",
 	"name": "Meeting Composer",
-	"version": "2.1.0",
+	"version": "2.2.0",
 	"minAppVersion": "1.4.10",
 	"description": "Turn meeting minutes into cards and boards that stay consistent across notes, with optional live collaboration through a self-hosted server.",
 	"author": "ZazaSaki",
